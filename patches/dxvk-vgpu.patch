@@ -493,6 +493,35 @@ index 0eaf992b..c8d3052d 100644
  };
  
  /**
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index 7c6a4c8a..26536f56 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -9706,7 +9706,23 @@ namespace dxvk {
+ 
+     for (const auto& image : m_nonDefaultLayoutImages) {
+       if (image->info().shared)
+-        hasSharedClear = flushDeferredClear(*image, image->getAvailableSubresources());
++        hasSharedClear |= flushDeferredClear(*image, image->getAvailableSubresources());
++    }
++
++    // vgpu: a shared image whose only pending work is a deferred clear is still
++    // in its default layout, so the loop above never sees it and the clear would
++    // stay deferred past this submission: another device that opened the image
++    // (ID3D11Device::OpenSharedResource, ID3D12Device::OpenSharedHandle) keeps
++    // reading the old content after ClearRenderTargetView + Flush.
++    for (size_t i = 0u; i < m_deferredClears.size(); ) {
++      DxvkImage* image = m_deferredClears[i].imageView->image();
++
++      if (image->info().shared && flushDeferredClear(*image, image->getAvailableSubresources())) {
++        hasSharedClear = true;
++        i = 0u; // the list was compacted
++      } else {
++        i += 1u;
++      }
+     }
+ 
+     if (hasSharedClear)
 diff --git a/src/dxvk/dxvk_cs.cpp b/src/dxvk/dxvk_cs.cpp
 index 06f6aa48..d7fd8904 100644
 --- a/src/dxvk/dxvk_cs.cpp

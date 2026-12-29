@@ -14,6 +14,7 @@
 
 #include "triton12.h"
 #include "triton_log.h"
+#include "tritonSharedBridge.h"
 #include "vgpu_blt.h"
 #include "vgpu_wc_copy.h"
 
@@ -80,6 +81,71 @@ npt_D3D12SerializeVersionedRootSignature(const D3D12_VERSIONED_ROOT_SIGNATURE_DE
       return E_NOTIMPL;
    }
    return pfn(pRootSignature, ppBlob, ppErrorBlob);
+}
+
+/* ---- opening shared textures ------------------------------------------------
+ *
+ * ID3D12Device::OpenSharedHandle reaches the driver as pfnOpenHeapAndResource
+ * with the exporter's shared-texture description (tritonResource12.c).  The
+ * exporter is a DXVK texture (D3D11) or a vkd3d-proton resource (D3D12); either
+ * way desc->modifier is the global KMT handle of its Venus memory (see
+ * tritonSharedBridgeExportBlob), which our vkd3d-proton build imports. */
+typedef HRESULT(WINAPI *PFN_VKD3D_OPEN_SHARED_TEXTURE_VGPU)(ID3D12Device *, const D3D12_RESOURCE_DESC *,
+                                                            D3D12_RESOURCE_STATES, HANDLE, ID3D12Resource **);
+
+void *
+tritonSharedBridgeOpenRes12(void *pDeviceWrapper, uint32_t res_id, const struct triton_shared_texture_desc *desc,
+                            uint32_t initial_state)
+{
+   ID3D12Device *dev = pDeviceWrapper;
+   if (desc->create_ctx_id != VIOGPU_SHARED_IMPORT_CTX || !desc->modifier) {
+      TR_LOG("vgpu: open12 res_id=%u: not a vgpu export (ctx=0x%x)", res_id, desc->create_ctx_id);
+      return NULL;
+   }
+
+   /* the vkd3d-proton module is the one that implements the device */
+   HMODULE core = NULL;
+   PFN_VKD3D_OPEN_SHARED_TEXTURE_VGPU open_shared = NULL;
+   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          (LPCWSTR)(void *)dev->lpVtbl, &core) && core)
+      open_shared = (PFN_VKD3D_OPEN_SHARED_TEXTURE_VGPU)(void *)GetProcAddress(core, "vkd3d_vgpu_open_shared_texture");
+   if (!open_shared) {
+      TR_LOG("vgpu: open12: this vkd3d-proton build cannot open shared textures");
+      return NULL;
+   }
+
+   D3D12_RESOURCE_DESC d;
+   memset(&d, 0, sizeof(d));
+   d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+   d.Width = desc->width;
+   d.Height = desc->height;
+   d.DepthOrArraySize = (UINT16)(desc->array_size ? desc->array_size : 1);
+   d.MipLevels = (UINT16)(desc->mip_levels ? desc->mip_levels : 1);
+   d.Format = (DXGI_FORMAT)desc->format;
+   d.SampleDesc.Count = desc->sample_count ? desc->sample_count : 1;
+   d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+   /* the flags vkd3d-proton derives from a D3D11 texture's bind flags */
+   if (desc->bind_flags & D3D11_BIND_RENDER_TARGET)
+      d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+   if (desc->bind_flags & D3D11_BIND_DEPTH_STENCIL) {
+      d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+      if (!(desc->bind_flags & D3D11_BIND_SHADER_RESOURCE))
+         d.Flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+   } else {
+      d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+   }
+   if (desc->bind_flags & D3D11_BIND_UNORDERED_ACCESS)
+      d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+   ID3D12Resource *tex = NULL;
+   HRESULT hr = open_shared(dev, &d, (D3D12_RESOURCE_STATES)initial_state, (HANDLE)(uintptr_t)desc->modifier, &tex);
+   if (FAILED(hr) || !tex) {
+      TR_LOG("vgpu: open12 res_id=%u share=0x%llx %ux%u fmt=%u state=0x%x failed 0x%08lx", res_id,
+             (unsigned long long)desc->modifier, desc->width, desc->height, desc->format, initial_state,
+             (unsigned long)hr);
+      return NULL;
+   }
+   return tex;
 }
 
 /* ---- blt presents of BGRX sources (D3D9On12) ------------------------------
