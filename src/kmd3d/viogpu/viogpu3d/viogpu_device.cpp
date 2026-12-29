@@ -874,7 +874,7 @@ NTSTATUS VioGpuDevice::OpenAllocation(_In_ CONST DXGKARG_OPENALLOCATION *pOpenAl
         // CreateBlob unrun, so RES_INFO reports the blob as not created.
         if (allocation == NULL)
         {
-            allocation = m_pAdapter->AllocationFromHandle(openAllocationInfo->hAllocation);
+            allocation = m_pAdapter->AllocationFromHandle(this, openAllocationInfo->hAllocation);
         }
         if (allocation == NULL && pOpenAllocation->Flags.Create)
         {
@@ -917,7 +917,7 @@ NTSTATUS VioGpuDevice::OpenAllocation(_In_ CONST DXGKARG_OPENALLOCATION *pOpenAl
             devAlloc->m_hKmtAllocation != openAllocationInfo->hAllocation)
         {
             devAlloc->m_hKmtAllocation = openAllocationInfo->hAllocation;
-            m_pAdapter->KmtMapInsert(openAllocationInfo->hAllocation, allocation);
+            m_pAdapter->KmtMapInsert(this, openAllocationInfo->hAllocation, allocation);
         }
     }
 

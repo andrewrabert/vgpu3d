@@ -41,6 +41,10 @@ for T2 in x86_64 i686; do
     -ld3d11 -ld3d12 -ldxgi -luuid
   $T2-w64-mingw32-gcc-posix -O2 -Wall -o $O/submittest_$T2.exe $R/src/umd/submittest/submittest.c -static -ld3d12 \
     -ldxgi -luuid
+  $T2-w64-mingw32-gcc-posix -O2 -Wall -o $O/sharebusytest_$T2.exe $R/src/umd/sharebusytest/sharebusytest.c -static \
+    -ld3d11 -ldxgi -luuid
+  $T2-w64-mingw32-gcc-posix -O2 -Wall -o $O/resizetest_$T2.exe $R/src/umd/resizetest/resizetest.c -static -ld3d11 \
+    -ld3d12 -ldxgi -luuid -lpsapi
   $T2-w64-mingw32-gcc-posix -O2 -Wall -o $O/dsbtest_$T2.exe $R/src/umd/gltest/dsbtest.c -static -lopengl32 -lgdi32
 done
 $T-gcc-posix -O2 -Wall -I$R/upstream/khronos/Vulkan-Headers/include -o $O/vkcompute.exe $R/src/umd/vkcompute/vkcompute.c \
@@ -49,4 +53,4 @@ $T-gcc-posix -O2 -Wall -I$R/upstream/khronos/Vulkan-Headers/include -o $O/vkmapl
   $R/out/vulkan-mingw/libvulkan-1.dll.a
 ls -la $O/cltest.exe $O/dmltest.exe $O/vkprops.exe $O/vgpuvram.exe $O/readbacktest.exe $O/blttest_*.exe \
   $O/d3d9test_*.exe $O/d3d11test_*.exe $O/d3d12test_*.exe $O/sharetest_*.exe $O/share12test_*.exe $O/sharelifetest_*.exe \
-  $O/submittest_*.exe $O/dsbtest_*.exe $O/vkcompute.exe
+  $O/sharebusytest_*.exe $O/submittest_*.exe $O/resizetest_*.exe $O/dsbtest_*.exe $O/vkcompute.exe

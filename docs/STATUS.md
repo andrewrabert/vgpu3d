@@ -1056,3 +1056,40 @@ Benchmark scripts: tools/fusion-bench/bench.sh load|check|orbit (MCP tunnelled o
   reconfigure waits for the fence of the last submission is another, and that one is the GPU's.
 - Not verified: device removal while gates are open, a new UMD on a KMD without the escapes, the named
   benchmarks, more than two queues under load.
+
+### Resized swap chains: memory given back, handle bindings per device; what is left is the application's (2026-12-29)
+- Defect 1, Triton (D3D11 and D3D12): destroying a resource never deallocated its kernel resource object or an
+  opener's open of it, so every `ResizeBuffers` left a set of back buffers committed (about 50 MB per size at
+  1736x1034) until the process ended, and the machine ran out of commit. `tritonDestroyResource` and
+  `t12DestroyHeapAndResource` now deallocate by resource for the creator and the opener.
+- Defect 2, KMD: the map from D3DKMT allocation handles to allocations was keyed on the handle value alone. Handle
+  values are per process, so another process's open displaced DWM's binding, DWM's `OpenResource` then failed
+  (`RES_INFO failed hr=0x8876086a`) and DWM stopped with 0xc00001ad; an ordinary application got 0x8007000e from
+  `OpenSharedResource`. A binding now belongs to the device it was opened on (`KmtMapInsert/Lookup/Remove(openedOn,
+  handle)`).
+- Tests, both in the suite (43 tests): `resizetest` (D3D12 flip, D3D11 flip and D3D11 blt swap chains presented
+  and resized 120 times; memory must come back) and `sharebusytest` (a second process opens and releases a shared
+  texture 24000 times while the creator creates and releases others; 64, 32 and mixed bitness).
+  Before defect 1's fix: D3D12 flip +1679 MB, D3D11 flip +1675 MB, 32-bit `ResizeBuffers` failing after 95 rounds.
+  Before defect 2's fix: DWM died in 3 of 3 `resizetest` loops, `sharebusytest` (6000 opens) failed 1 of 3.
+  After both: `resizetest` 50 of 50 under one DWM, `sharebusytest` 8 of 8, suite 42 of 43 twice (`vkcompute32` is
+  not built). The suite now wakes the display before every test: it runs longer than Windows' 5 idle minutes.
+- Windows, not the driver, keeps the back buffers of a flip swap chain that is resized but never presented until
+  the swap chain goes (their ownership passes to System). Microsoft's WARP adapter shows the same: +1572 MB per 120
+  resizes there, +1599 MB here; swap chains that present settle on both.
+- The wgpu application that fails with "Failed to wait for GPU to come idle before reconfiguring the Surface"
+  while its window is resized: 1 of 4 acceptance runs (60 s of resizing at 8 Hz, 2 idle minutes) passes on the
+  build from this tree; none of the runs has a DWM or crash event. The trace of a failing run: the render thread
+  signals its fence for two submissions of one frame 0.08 ms apart; the thread that reconfigures the second
+  surface starts waiting for the first of them in between, is woken 0.88 ms later and finds the second
+  unfinished. wgpu-core 30 reports exactly that (`Device::configure_surface`: "It can only be non-empty if another
+  thread is submitting at the same time") and holds no lock across the wait, so the interleaving is the
+  application's. A scratch test with the same two threads finds the second submission unfinished when the first's
+  waiter wakes in 98% of pairs here and in 97% on WARP. Not changed in the driver.
+- Seen in the same traces and not explained: under the application's resizing some fences of small submissions
+  complete 20 to 230 ms late (p99 113 ms in the failing run, 18 ms in a surviving one) while no kernel DDI call
+  takes longer than 5 ms, which points at the host. A scratch reproduction (a second swap chain resized at 8 Hz
+  beside a queue of tiny submissions) showed it in 2 of 4 runs only. It widens the application's window but is
+  not what the failing trace hit.
+- Not verified: the application on a hardware D3D12 driver, `sharebusytest` at 24000 opens on the unfixed KMD,
+  where the late fences spend their time on the host, the named benchmarks.

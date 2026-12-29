@@ -304,7 +304,7 @@ class VioGpuAdapter final : public HandleBase<"VIOGADAP"_M, VioGpuAdapter>, IVio
         return m_PciResources.IsMSIEnabled();
     }
 
-    VioGpuAllocation *AllocationFromHandle(D3DKMT_HANDLE handle);
+    VioGpuAllocation *AllocationFromHandle(VioGpuDevice *openedOn, D3DKMT_HANDLE handle);
     VioGpuResource *ResourceFromHandle(D3DKMT_HANDLE handle);
 
     // ---- allocation resolution under GpuMmu ------------------------------
@@ -321,13 +321,17 @@ class VioGpuAdapter final : public HandleBase<"VIOGADAP"_M, VioGpuAdapter>, IVio
     VioGpuAllocation *PendingCreatePop(VOID);
     VOID PendingCreateRemove(VioGpuAllocation *allocation);
 
-    // D3DKMT handle -> allocation bindings learned at DxgkDdiOpenAllocation,
-    // the only place both are visible together.  The UMD's RES_INFO/RES_RELEASE
-    // escapes resolve through this, as does AllocationByResIdRef.
-    VOID KmtMapInsert(D3DKMT_HANDLE handle, VioGpuAllocation *allocation);
-    VOID KmtMapRemove(D3DKMT_HANDLE handle, VioGpuAllocation *allocation);
+    // (device, D3DKMT handle) -> allocation bindings learned at
+    // DxgkDdiOpenAllocation, the only place all three are visible together.
+    // The UMD's RES_INFO/RES_RELEASE escapes resolve through this, as does
+    // AllocationByResIdRef.  A D3DKMT handle value means something only in the
+    // process that owns it: two processes hold different allocations under
+    // the same value all the time, so the device that opened the allocation
+    // is part of the key.
+    VOID KmtMapInsert(VioGpuDevice *openedOn, D3DKMT_HANDLE handle, VioGpuAllocation *allocation);
+    VOID KmtMapRemove(VioGpuDevice *openedOn, D3DKMT_HANDLE handle, VioGpuAllocation *allocation);
     VOID KmtMapRemoveByAllocation(VioGpuAllocation *allocation);
-    VioGpuAllocation *KmtMapLookup(D3DKMT_HANDLE handle);
+    VioGpuAllocation *KmtMapLookup(VioGpuDevice *openedOn, D3DKMT_HANDLE handle);
 
     // Lookup cookie -> allocation, taken from the allocation private data
     // dxgkrnl replays at every open.  This is the only binding that survives a
@@ -359,7 +363,7 @@ class VioGpuAdapter final : public HandleBase<"VIOGADAP"_M, VioGpuAdapter>, IVio
     // Resolves an escape's lookup cookie, then its D3DKMT handle, to a
     // referenced allocation (caller Releases) or NULL.  Escape payloads are
     // unvalidated and can race another process destroying the allocation.
-    VioGpuAllocation *EscapeAllocationRef(ULONGLONG cookie, D3DKMT_HANDLE handle);
+    VioGpuAllocation *EscapeAllocationRef(ULONGLONG cookie, VioGpuDevice *openedOn, D3DKMT_HANDLE handle);
 
     // KMD-owned shmem window suballocation, page granularity.  VidMm never
     // commits host-backed blobs into the shmem segment under GpuMmu, so the
@@ -373,6 +377,7 @@ class VioGpuAdapter final : public HandleBase<"VIOGADAP"_M, VioGpuAdapter>, IVio
     {
         LIST_ENTRY entry;
         ULONGLONG key;
+        VioGpuDevice *openedOn; // KMT map only; NULL in the cookie map
         VioGpuAllocation *allocation;
     };
     KSPIN_LOCK m_PendingCreateLock;

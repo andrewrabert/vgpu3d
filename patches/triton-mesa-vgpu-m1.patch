@@ -1,5 +1,5 @@
 diff --git a/src/virtio/neptune/triton/triton.h b/src/virtio/neptune/triton/triton.h
-index 94a72f4..b718166 100644
+index 94a72f4..0db9a92 100644
 --- a/src/virtio/neptune/triton/triton.h
 +++ b/src/virtio/neptune/triton/triton.h
 @@ -247,7 +247,13 @@ typedef struct TRITON_DEVICE {
@@ -16,7 +16,17 @@ index 94a72f4..b718166 100644
  
  /* Defines a CalcPrivate*Size DDI whose private object has a fixed size. */
  #define TR_CALC_PRIVATE_SIZE(name, type, ...)                          \
-@@ -338,6 +344,26 @@ typedef struct TRITON_RESOURCE {
+@@ -319,6 +325,9 @@ typedef struct TRITON_RESOURCE {
+      * textures and primaries; 0 otherwise).  Owned by the creator;
+      * consumers leave it 0 (the runtime owns their opened allocation). */
+     D3DKMT_HANDLE          hKMAllocation;
++    /* vgpu: the allocation an opened resource was opened from; the open is
++     * given back with the resource (tritonDestroyResource). */
++    D3DKMT_HANDLE          hOpenedAllocation;
+ 
+     /* TRUE when the resource is shared (creator) or opened (consumer). */
+     BOOL                   IsShared;
+@@ -338,6 +347,26 @@ typedef struct TRITON_RESOURCE {
  
      /* Head of the intrusive list of live views wrapping this resource. */
      TRITON_VIEWLINK       *pViewList;
@@ -44,7 +54,7 @@ index 94a72f4..b718166 100644
  
  /* Views keep the host desc they were created with, so recreating them after
 diff --git a/src/virtio/neptune/triton/triton12.h b/src/virtio/neptune/triton/triton12.h
-index 9eb6257..a2b14ae 100644
+index 9eb6257..596a8d9 100644
 --- a/src/virtio/neptune/triton/triton12.h
 +++ b/src/virtio/neptune/triton/triton12.h
 @@ -125,6 +125,7 @@ triton12Device(D3D12DDI_HDEVICE hDevice)
@@ -55,14 +65,24 @@ index 9eb6257..a2b14ae 100644
  
  typedef struct TRITON12_DESCRIPTOR_HEAP
  {
-@@ -192,6 +193,15 @@ typedef struct TRITON12_RESOURCE
+@@ -145,6 +146,8 @@ typedef struct TRITON12_HEAP
+      * buffer; 0 when the heap+buffer shape carried the allocation on the
+      * buffer resource instead. */
+     D3DKMT_HANDLE                hKMAllocation;
++    /* vgpu: the runtime resource that placeholder was allocated for */
++    D3D12DDI_HRTRESOURCE         hRTResource;
+ } TRITON12_HEAP, *PTRITON12_HEAP;
+ 
+ typedef struct TRITON12_RESOURCE
+@@ -192,6 +195,16 @@ typedef struct TRITON12_RESOURCE
       * a present source a companion in its place where the source's shape
       * allows one. */
      BOOL                         ResidencyOnlyAlloc;
 +#ifdef VGPU_DXVK_INPROC
 +    /* vgpu: the runtime's allocation of a resource opened from another
-+     * device (t12OpenHeapAndResource).  The runtime owns it: it is reported
-+     * as the resource's allocation but never deallocated here. */
++     * device (t12OpenHeapAndResource).  It is reported as the resource's
++     * allocation, and the open is given back with the resource by naming
++     * the runtime resource (t12DestroyHeapAndResource). */
 +    D3DKMT_HANDLE                hOpenedAllocation;
 +    /* Blt presents of this source through coherent virgl allocations
 +     * (vgpu_d3d12_backend.c); NULL until its first such present. */
@@ -71,7 +91,7 @@ index 9eb6257..a2b14ae 100644
  } TRITON12_RESOURCE, *PTRITON12_RESOURCE;
  
  typedef struct TRITON12_QUERYHEAP
-@@ -264,6 +274,24 @@ typedef struct TRITON12_QUEUE
+@@ -264,6 +277,24 @@ typedef struct TRITON12_QUEUE
      ID3D12GraphicsCommandList   *pCopyList;
      UINT                         CopyIdx;
      BOOL                         CopyRigDead; /* build failed; don't retry */
@@ -96,7 +116,7 @@ index 9eb6257..a2b14ae 100644
  } TRITON12_QUEUE, *PTRITON12_QUEUE;
  
  /* A 64-bit value another thread updates: a plain load can tear on x86.
-@@ -327,7 +355,7 @@ typedef struct TRITON12_LIST
+@@ -327,7 +358,7 @@ typedef struct TRITON12_LIST
       * recording entries do not QueryInterface per call.  IfaceTried marks
       * an index as resolved, NULL included.  A list records on one thread
       * at a time, so no lock. */
@@ -105,7 +125,7 @@ index 9eb6257..a2b14ae 100644
      UINT                         IfaceTried;
      PTRITON12_DEVICE             pDev;
      /* Recording-thread stamp, kept only under
-@@ -342,8 +370,25 @@ typedef struct TRITON12_LIST
+@@ -342,8 +373,25 @@ typedef struct TRITON12_LIST
       * list). */
      UINT                         ApiType;
      BOOL                         AwaitingReset;
@@ -131,7 +151,7 @@ index 9eb6257..a2b14ae 100644
  /* Each object family installs its own slots into the tables the runtime
   * hands to pfnFillDDITable. */
  void triton12InstallDescriptorFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
-@@ -353,7 +398,15 @@ void triton12InstallQueueFuncs(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *t);
+@@ -353,7 +401,15 @@ void triton12InstallQueueFuncs(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001 *t);
  /* Park the queue's kernel context behind the GPU completion of everything
   * submitted to its host queue so far (see tritonQueue12.c).  FALSE when no
   * gate packet was submitted, so nothing holds the context back. */
@@ -148,6 +168,16 @@ index 9eb6257..a2b14ae 100644
  void triton12InstallListDeviceFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
  void triton12InstallListFuncs(D3D12DDI_COMMAND_LIST_FUNCS_3D_0022 *t);
  void triton12InstallPipelineFuncs(D3D12DDI_DEVICE_FUNCS_CORE_0022 *t);
+@@ -404,7 +460,8 @@ BOOL triton12RegisterResidencyAlloc(PTRITON12_DEVICE p, PTRITON12_RESOURCE r);
+ /* Free a KM allocation this driver minted with pfnAllocateCb (shared blob
+  * or residency-only placeholder) and clear *phAllocation.  The runtime does
+  * not free driver-minted allocations with the resource. */
+-void triton12DeallocateKM(PTRITON12_DEVICE p, D3DKMT_HANDLE *phAllocation);
++void triton12DeallocateKM(PTRITON12_DEVICE p, HANDLE hRTResource,
++                          D3DKMT_HANDLE *phAllocation);
+ 
+ /* Give r a shared linear companion surface whose blob backs its KM
+  * allocation (the present copies the frame into it); desc/props are
 diff --git a/src/virtio/neptune/triton/tritonDDI.c b/src/virtio/neptune/triton/tritonDDI.c
 index f012201..582dd86 100644
 --- a/src/virtio/neptune/triton/tritonDDI.c
@@ -1236,10 +1266,51 @@ index 117e4b2..b165c5c 100644
  static void APIENTRY
  t12SetBackgroundProcessingMode0063(D3D12DDI_HDEVICE hDevice,
 diff --git a/src/virtio/neptune/triton/tritonPresent12.c b/src/virtio/neptune/triton/tritonPresent12.c
-index 033c07f..0091a47 100644
+index 033c07f..3fee215 100644
 --- a/src/virtio/neptune/triton/tritonPresent12.c
 +++ b/src/virtio/neptune/triton/tritonPresent12.c
-@@ -111,6 +111,12 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
+@@ -24,16 +24,28 @@
+                            * listener) still leave evidence */
+ #include "tritonPresentTiming.h"
+ 
++/* vgpu: hRTResource names the runtime resource the allocation was made for,
++ * when that resource is going away with it: the kernel made a resource
++ * object around the allocation, and deallocating by allocation handle alone
++ * leaves that object behind -- for a shared allocation with the section and
++ * the mapped view that back it -- until the device goes.  NULL deallocates
++ * the one allocation and keeps the resource (a placeholder being replaced,
++ * an allocation made for no resource). */
+ void
+-triton12DeallocateKM(PTRITON12_DEVICE p, D3DKMT_HANDLE *phAllocation)
++triton12DeallocateKM(PTRITON12_DEVICE p, HANDLE hRTResource,
++                     D3DKMT_HANDLE *phAllocation)
+ {
+     if (!p || !phAllocation || !*phAllocation)
+         return;
+     if (p->pUMCallbacks && p->pUMCallbacks->pfnDeallocateCb) {
+         D3D12DDICB_DEALLOCATE_0022 da;
+         memset(&da, 0, sizeof(da));
+-        da.NumAllocations = 1;
+-        da.HandleList     = phAllocation;
++        if (hRTResource) {
++            da.hResource = hRTResource;
++        } else {
++            da.NumAllocations = 1;
++            da.HandleList     = phAllocation;
++        }
+         HRESULT hr = p->pUMCallbacks->pfnDeallocateCb(p->hRTDevice, &da);
+         if (FAILED(hr))
+             TR_LOG("12.dealloc: pfnDeallocateCb(alloc=0x%x) failed 0x%08lx",
+@@ -96,7 +108,7 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
+         return FALSE;
+     }
+     /* A residency-only placeholder being replaced by the real export. */
+-    triton12DeallocateKM(p, &r->hKMAllocation);
++    triton12DeallocateKM(p, NULL, &r->hKMAllocation);
+     r->hKMAllocation = ai.hAllocation;
+     tritonKmRequestResidency(&p->Km, ai.hAllocation);
+     TR_LOG_HOT("12.shared: exporter blob_id=0x%llx alloc=0x%x %llux%u primary=%d",
+@@ -111,6 +123,12 @@ triton12RegisterSharedBlob(PTRITON12_DEVICE p, PTRITON12_RESOURCE r,
   * bits 62/63 clear for the KMD's namespaces; bit 31 of the counter word
   * separates this minter from the transport's (npt_mint_alloc_cookie) in
   * the same process. */
@@ -1252,7 +1323,7 @@ index 033c07f..0091a47 100644
  static ULONGLONG
  t12MintAllocCookie(void)
  {
-@@ -118,6 +124,7 @@ t12MintAllocCookie(void)
+@@ -118,6 +136,7 @@ t12MintAllocCookie(void)
      return ((ULONGLONG)GetCurrentProcessId() << 32) | 0x80000000ull |
             ((ULONG)InterlockedIncrement(&counter) & 0x7fffffffu);
  }
@@ -1260,7 +1331,7 @@ index 033c07f..0091a47 100644
  
  D3DKMT_HANDLE
  triton12AllocResidencyOnly(PTRITON12_DEVICE p, HANDLE hRTResource)
-@@ -199,6 +206,11 @@ t12CheckResourceAllocationHandle(D3D12DDI_HDEVICE hDevice,
+@@ -199,6 +218,11 @@ t12CheckResourceAllocationHandle(D3D12DDI_HDEVICE hDevice,
      PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
      if (!p || !r)
          return 0;
@@ -1272,7 +1343,7 @@ index 033c07f..0091a47 100644
      /* Replace a residency-only placeholder with a real export. */
      if (!r->hKMAllocation || r->ResidencyOnlyAlloc) {
          if (triton12RegisterSharedBlob(p, r, FALSE, NULL))
-@@ -480,7 +492,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
+@@ -480,7 +504,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
      if (src && src->pResource && !src->pCompanion && !src->CompanionFailed &&
          q->pDev && (src->ResidencyOnlyAlloc || !src->hKMAllocation)) {
          D3D12_RESOURCE_DESC desc;
@@ -1281,7 +1352,7 @@ index 033c07f..0091a47 100644
          HRESULT hr = E_INVALIDARG;
          BOOL resolvable = desc.SampleDesc.Count <= 1;
          if (!resolvable) {
-@@ -536,6 +548,16 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
+@@ -536,6 +560,16 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
       * carries the frame's writes (a D3D11On12 swapchain records its clear,
       * update and draw there) would show the previous frame. */
      const BOOL blt = pArgs->Flags.Blt ? TRUE : FALSE;
@@ -1298,7 +1369,7 @@ index 033c07f..0091a47 100644
      if (src && src->pCompanion && src->pResource) {
          if (blt && l && l->pList && !l->AwaitingReset) {
              t12RecordCompanionFill(l->pList, src);
-@@ -548,7 +570,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
+@@ -548,7 +582,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
               * Without a gate nothing parks the kernel present, so wait on
               * the CPU for the drain value already signalled behind the copy
               * instead. */
@@ -1307,7 +1378,7 @@ index 033c07f..0091a47 100644
                  !t12PollDrain(q, t12Load64(&q->DrainVisible), 1000))
                  npt_log("present: blt copy not done after 1s (v=%llu "
                          "done=%llu); presenting anyway",
-@@ -565,7 +587,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
+@@ -565,7 +599,7 @@ t12Present(D3D12DDI_HCOMMANDLIST hList, D3D12DDI_HCOMMANDQUEUE hQueue,
       * the runtime executes between this DDI and the kernel present, after
       * any arm issued now.  Its order comes from the queue gate instead:
       * that ExecuteCommandLists submits a gate packet parked until the GPU
@@ -1754,7 +1825,7 @@ index c658197..f7af379 100644
  
  static void APIENTRY
 diff --git a/src/virtio/neptune/triton/tritonResource.c b/src/virtio/neptune/triton/tritonResource.c
-index e47217f..5c52f90 100644
+index e47217f..e4a94ef 100644
 --- a/src/virtio/neptune/triton/tritonResource.c
 +++ b/src/virtio/neptune/triton/tritonResource.c
 @@ -15,6 +15,11 @@
@@ -1843,7 +1914,7 @@ index e47217f..5c52f90 100644
          return;
      }
  
-@@ -520,6 +573,9 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
+@@ -520,20 +573,34 @@ tritonDestroyResource(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource)
          ID3D11Resource_Release(r->pResource);
          r->pResource = NULL;
      }
@@ -1853,8 +1924,57 @@ index e47217f..5c52f90 100644
      if (r->pPresentCompanion) {
          ID3D11Resource_Release(r->pPresentCompanion);
          r->pPresentCompanion = NULL;
+     }
+ 
+     /* Exporter: the KM allocation owns the virtio blob; deallocating it
+-     * unrefs the host resource once every opener has closed. */
+-    if (r->hKMAllocation && pD && pD->KTCallbacks.pfnDeallocateCb) {
++     * unrefs the host resource once every opener has closed.
++     * vgpu: the allocation was made for the runtime's resource (hResource in
++     * tritonRegisterSharedBlob), so the kernel made a resource object around
++     * it.  Deallocating by allocation handle alone leaves that object behind,
++     * and with it the section and the mapped view that back a shared
++     * allocation, until the device goes: every shared texture and every
++     * flip-model back buffer ever created stays committed.  Name the
++     * resource, which takes its allocation with it.
++     * Consumer: the same holds for an open.  Nothing else closes it: an
++     * opener that never deallocates keeps the exporter's memory committed
++     * for as long as its own device lives, which for the compositor is
++     * every back buffer of every flip-model swap chain it was ever shown. */
++    if ((r->hKMAllocation || r->hOpenedAllocation) && pD && pD->KTCallbacks.pfnDeallocateCb) {
+         D3DDDICB_DEALLOCATE da;
+         memset(&da, 0, sizeof(da));
+-        da.NumAllocations = 1;
+-        da.HandleList     = &r->hKMAllocation;
++        da.hResource = r->hRTResource.handle;
+         pD->KTCallbacks.pfnDeallocateCb(pD->hRTDevice.handle, &da);
+         r->hKMAllocation = 0;
++        r->hOpenedAllocation = 0;
+     }
+ }
+ 
+@@ -631,8 +698,9 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
+     r->SampleDesc.Count   = so->sample_count ? so->sample_count : 1;
+     r->SampleDesc.Quality = 0;
+     r->IsShared           = TRUE;
+-    /* Consumer: the runtime owns the opened KM allocation, so leave
+-     * hKMAllocation 0 and DestroyResource won't try to free it. */
++    /* Consumer: the open is the runtime's, made for hRTResource; it is given
++     * back by naming that resource (hOpenedAllocation, tritonDestroyResource),
++     * so hKMAllocation stays 0. */
+ 
+     /* The KMD attaches opened allocations to this device's virtio
+      * context; make sure it exists first. */
+@@ -698,6 +766,7 @@ tritonOpenResource(D3D10DDI_HDEVICE hDevice, const D3D10DDIARG_OPENRESOURCE *pAr
+         return;
+     }
+     r->pResource = (ID3D11Resource *)imported;
++    r->hOpenedAllocation = pArgs->pOpenAllocationInfo[0].hAllocation;
+     TR_LOG_HOT("shared: consumer opened res_id=%u %ux%u", res_id,
+                r->Width, r->Height);
+ }
 diff --git a/src/virtio/neptune/triton/tritonResource12.c b/src/virtio/neptune/triton/tritonResource12.c
-index 2a23e5b..7efd40a 100644
+index 2a23e5b..2cb9da9 100644
 --- a/src/virtio/neptune/triton/tritonResource12.c
 +++ b/src/virtio/neptune/triton/tritonResource12.c
 @@ -16,6 +16,9 @@
@@ -1877,7 +1997,15 @@ index 2a23e5b..7efd40a 100644
      pDesc->Flags = f;
  }
  
-@@ -660,6 +666,10 @@ t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
+@@ -648,6 +654,7 @@ t12CreateHeapAndResource(D3D12DDI_HDEVICE hDevice,
+              * heap carries the placeholder itself. */
+             h->hKMAllocation =
+                 triton12AllocResidencyOnly(p, hRTResource.handle);
++            h->hRTResource = hRTResource;
+         }
+     }
+     return hr;
+@@ -660,6 +667,10 @@ t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
      PTRITON12_DEVICE p = triton12Device(hDevice);
      PTRITON12_HEAP h = (PTRITON12_HEAP)hHeap.pDrvPrivate;
      PTRITON12_RESOURCE r = (PTRITON12_RESOURCE)hResource.pDrvPrivate;
@@ -1888,7 +2016,34 @@ index 2a23e5b..7efd40a 100644
      if (r && r->pCompanion) {
          ID3D12Resource_Release(r->pCompanion);
          r->pCompanion = NULL;
-@@ -1064,9 +1074,108 @@ t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
+@@ -670,8 +681,15 @@ t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
+     }
+     /* The KM allocation owns the virtio blob; deallocating it unrefs the
+      * host resource once every opener has closed. */
+-    if (r)
+-        triton12DeallocateKM(p, &r->hKMAllocation);
++    if (r) {
++#ifdef VGPU_DXVK_INPROC
++        /* vgpu: an opened resource gives its open back the same way */
++        if (!r->hKMAllocation)
++            triton12DeallocateKM(p, r->hRTResource.handle, &r->hOpenedAllocation);
++        r->hOpenedAllocation = 0;
++#endif
++        triton12DeallocateKM(p, r->hRTResource.handle, &r->hKMAllocation);
++    }
+     if (h) {
+         /* h->pResource is a borrow of r->pResource (committed) -- the
+          * release above covers it. */
+@@ -680,7 +698,7 @@ t12DestroyHeapAndResource(D3D12DDI_HDEVICE hDevice, D3D12DDI_HHEAP hHeap,
+             h->pHeap = NULL;
+         }
+         h->pResource = NULL;
+-        triton12DeallocateKM(p, &h->hKMAllocation);
++        triton12DeallocateKM(p, h->hRTResource.handle, &h->hKMAllocation);
+     }
+ }
+ 
+@@ -1064,9 +1082,108 @@ t12OpenHeapAndResource(D3D12DDI_HDEVICE hDevice,
                         D3D12DDI_HHEAP hHeap, D3D12DDI_HRTRESOURCE hRTResource,
                         D3D12DDI_HRESOURCE hResource)
  {

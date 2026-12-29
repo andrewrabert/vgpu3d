@@ -1602,7 +1602,8 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 // (GetHandleData returns NULL and KMT-map entries go stale),
                 // which resolves one process's RES_INFO onto a different
                 // allocation and adopts its res_id.
-                VioGpuAllocation *allocation = EscapeAllocationRef(pVioGpuEscape->ResourceInfo.LookupCookie,
+                VioGpuDevice *pResDevice = VioGpuDevice::FromHandle(pEscape->hDevice);
+                VioGpuAllocation *allocation = EscapeAllocationRef(pVioGpuEscape->ResourceInfo.LookupCookie, pResDevice,
                                                                    pVioGpuEscape->ResourceInfo.ResHandle);
                 if (allocation == NULL)
                 {
@@ -1618,7 +1619,6 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 // require the allocation to be open on the calling device --
                 // the same thing dxgkrnl checks for the DDIs that take a
                 // handle.
-                VioGpuDevice *pResDevice = VioGpuDevice::FromHandle(pEscape->hDevice);
                 if (!allocation->IsOpenOn(pResDevice))
                 {
                     DbgPrint(TRACE_LEVEL_ERROR,
@@ -1667,7 +1667,8 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                 // Cookie-first resolution and the open-on-device check,
                 // exactly as RES_INFO: this escape tears down the caller's
                 // mapping of the blob's BAR window.
-                VioGpuAllocation *allocation = EscapeAllocationRef(pVioGpuEscape->ResRelease.LookupCookie,
+                VioGpuDevice *pRelDevice = VioGpuDevice::FromHandle(pEscape->hDevice);
+                VioGpuAllocation *allocation = EscapeAllocationRef(pVioGpuEscape->ResRelease.LookupCookie, pRelDevice,
                                                                    pVioGpuEscape->ResRelease.ResHandle);
                 if (allocation == NULL)
                 {
@@ -1675,7 +1676,6 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
                                                  pVioGpuEscape->ResRelease.ResHandle));
                     return STATUS_INVALID_PARAMETER;
                 }
-                VioGpuDevice *pRelDevice = VioGpuDevice::FromHandle(pEscape->hDevice);
                 if (!allocation->IsOpenOn(pRelDevice))
                 {
                     DbgPrint(TRACE_LEVEL_ERROR,
@@ -4494,16 +4494,30 @@ static VioGpuAdapter::ALLOC_MAP_ENTRY *AllocMapFind(LIST_ENTRY *head, ULONGLONG 
     return NULL;
 }
 
+static VioGpuAdapter::ALLOC_MAP_ENTRY *KmtMapFind(LIST_ENTRY *head, VioGpuDevice *openedOn, D3DKMT_HANDLE handle)
+{
+    for (LIST_ENTRY *e = head->Flink; e != head; e = e->Flink)
+    {
+        VioGpuAdapter::ALLOC_MAP_ENTRY *n = CONTAINING_RECORD(e, VioGpuAdapter::ALLOC_MAP_ENTRY, entry);
+        if (n->key == handle && n->openedOn == openedOn)
+        {
+            return n;
+        }
+    }
+    return NULL;
+}
+
 // Move every node matching the predicate onto `reap` for the caller to free
-// outside the lock.
+// outside the lock.  openedOn NULL matches every device.
 static VOID AllocMapUnlink(LIST_ENTRY *head, LIST_ENTRY *reap, ULONGLONG key, BOOLEAN byKey,
-                           VioGpuAllocation *allocation)
+                           VioGpuAllocation *allocation, VioGpuDevice *openedOn = NULL)
 {
     for (LIST_ENTRY *e = head->Flink; e != head;)
     {
         LIST_ENTRY *next = e->Flink;
         VioGpuAdapter::ALLOC_MAP_ENTRY *n = CONTAINING_RECORD(e, VioGpuAdapter::ALLOC_MAP_ENTRY, entry);
-        if ((byKey ? n->key == key : TRUE) && (allocation == NULL || n->allocation == allocation))
+        if ((byKey ? n->key == key : TRUE) && (allocation == NULL || n->allocation == allocation) &&
+            (openedOn == NULL || n->openedOn == openedOn))
         {
             RemoveEntryList(e);
             InsertTailList(reap, e);
@@ -4520,7 +4534,7 @@ static VOID AllocMapReap(LIST_ENTRY *reap)
     }
 }
 
-VOID VioGpuAdapter::KmtMapInsert(D3DKMT_HANDLE handle, VioGpuAllocation *allocation)
+VOID VioGpuAdapter::KmtMapInsert(VioGpuDevice *openedOn, D3DKMT_HANDLE handle, VioGpuAllocation *allocation)
 {
     ALLOC_MAP_ENTRY *node = (ALLOC_MAP_ENTRY *)ExAllocatePoolZero(NonPagedPoolNx, sizeof(*node), VIOGPUTAG);
     if (node == NULL)
@@ -4529,6 +4543,7 @@ VOID VioGpuAdapter::KmtMapInsert(D3DKMT_HANDLE handle, VioGpuAllocation *allocat
         return;
     }
     node->key = handle;
+    node->openedOn = openedOn;
     node->allocation = allocation;
     LIST_ENTRY reap;
     InitializeListHead(&reap);
@@ -4536,24 +4551,27 @@ VOID VioGpuAdapter::KmtMapInsert(D3DKMT_HANDLE handle, VioGpuAllocation *allocat
     KeAcquireSpinLock(&m_PendingCreateLock, &irql);
     // dxgkrnl reuses handle values as soon as they are destroyed, while our
     // entry for the old allocation can outlive it (deferred teardown,
-    // create/destroy retry storms).  Any existing entry with this value is
-    // therefore stale: left in place, lookups resolve the dead binding and
-    // handle-keyed removal deletes the live one instead.
-    AllocMapUnlink(&m_KmtMapList, &reap, handle, TRUE, NULL);
+    // create/destroy retry storms).  Any existing entry with this value on
+    // this device is therefore stale: left in place, lookups resolve the dead
+    // binding and handle-keyed removal deletes the live one instead.  The
+    // same value on another device is another process's live binding and
+    // stays: displacing it made that process's RES_INFO fail in the middle of
+    // opening a shared texture.
+    AllocMapUnlink(&m_KmtMapList, &reap, handle, TRUE, NULL, openedOn);
     InsertTailList(&m_KmtMapList, &node->entry);
     KeReleaseSpinLock(&m_PendingCreateLock, irql);
     AllocMapReap(&reap);
 }
 
-VOID VioGpuAdapter::KmtMapRemove(D3DKMT_HANDLE handle, VioGpuAllocation *allocation)
+VOID VioGpuAdapter::KmtMapRemove(VioGpuDevice *openedOn, D3DKMT_HANDLE handle, VioGpuAllocation *allocation)
 {
-    // Match on both fields: a bare handle match can hit a newer allocation's
-    // binding after dxgkrnl reissued the handle value.
+    // Match on all three: a bare handle match can hit a newer allocation's
+    // binding after dxgkrnl reissued the handle value, or another device's.
     LIST_ENTRY reap;
     InitializeListHead(&reap);
     KIRQL irql;
     KeAcquireSpinLock(&m_PendingCreateLock, &irql);
-    AllocMapUnlink(&m_KmtMapList, &reap, handle, TRUE, allocation);
+    AllocMapUnlink(&m_KmtMapList, &reap, handle, TRUE, allocation, openedOn);
     KeReleaseSpinLock(&m_PendingCreateLock, irql);
     AllocMapReap(&reap);
 }
@@ -4569,11 +4587,11 @@ VOID VioGpuAdapter::KmtMapRemoveByAllocation(VioGpuAllocation *allocation)
     AllocMapReap(&reap);
 }
 
-VioGpuAllocation *VioGpuAdapter::KmtMapLookup(D3DKMT_HANDLE handle)
+VioGpuAllocation *VioGpuAdapter::KmtMapLookup(VioGpuDevice *openedOn, D3DKMT_HANDLE handle)
 {
     KIRQL irql;
     KeAcquireSpinLock(&m_PendingCreateLock, &irql);
-    ALLOC_MAP_ENTRY *n = AllocMapFind(&m_KmtMapList, handle);
+    ALLOC_MAP_ENTRY *n = KmtMapFind(&m_KmtMapList, openedOn, handle);
     VioGpuAllocation *found = n ? n->allocation : NULL;
     KeReleaseSpinLock(&m_PendingCreateLock, irql);
     return found;
@@ -4798,7 +4816,7 @@ VioGpuAllocation *VioGpuAdapter::AllocationByResIdRef(UINT resId)
     return found;
 }
 
-VioGpuAllocation *VioGpuAdapter::AllocationFromHandle(D3DKMT_HANDLE handle)
+VioGpuAllocation *VioGpuAdapter::AllocationFromHandle(VioGpuDevice *openedOn, D3DKMT_HANDLE handle)
 {
     DXGKARGCB_GETHANDLEDATA getHandleData;
     getHandleData.hObject = handle;
@@ -4811,7 +4829,7 @@ VioGpuAllocation *VioGpuAdapter::AllocationFromHandle(D3DKMT_HANDLE handle)
         // WDDM2: GetHandleData returns NULL for allocation handles (1.3
         // resolves the identical flow).  Fall back to the bindings learned
         // at DxgkDdiOpenAllocation.
-        allocation = KmtMapLookup(handle);
+        allocation = KmtMapLookup(openedOn, handle);
         if (allocation == NULL)
         {
             // Routine under WDDM2: VidMm-internal allocations (DMA pool
@@ -4826,7 +4844,7 @@ VioGpuAllocation *VioGpuAdapter::AllocationFromHandle(D3DKMT_HANDLE handle)
     return allocation;
 }
 
-VioGpuAllocation *VioGpuAdapter::EscapeAllocationRef(ULONGLONG cookie, D3DKMT_HANDLE handle)
+VioGpuAllocation *VioGpuAdapter::EscapeAllocationRef(ULONGLONG cookie, VioGpuDevice *openedOn, D3DKMT_HANDLE handle)
 {
     VioGpuAllocation *found = NULL;
     KIRQL irql;
@@ -4856,13 +4874,48 @@ VioGpuAllocation *VioGpuAdapter::EscapeAllocationRef(ULONGLONG cookie, D3DKMT_HA
     }
 
     KeAcquireSpinLock(&m_PendingCreateLock, &irql);
-    ALLOC_MAP_ENTRY *n = AllocMapFind(&m_KmtMapList, handle);
+    ALLOC_MAP_ENTRY *n = KmtMapFind(&m_KmtMapList, openedOn, handle);
     if (n != NULL && n->allocation != NULL && n->allocation->TryAddRef())
     {
         found = n->allocation;
     }
     KeReleaseSpinLock(&m_PendingCreateLock, irql);
-    return found;
+    if (found != NULL)
+    {
+        return found;
+    }
+
+    // The handle was bound by another device of the caller's process (one
+    // process, one handle table): take the binding whose allocation is open
+    // on the calling device too, and never one that is not.
+    for (ULONG skip = 0;; skip++)
+    {
+        VioGpuAllocation *candidate = NULL;
+        ULONG seen = 0;
+        KeAcquireSpinLock(&m_PendingCreateLock, &irql);
+        for (LIST_ENTRY *e = m_KmtMapList.Flink; e != &m_KmtMapList; e = e->Flink)
+        {
+            ALLOC_MAP_ENTRY *other = CONTAINING_RECORD(e, ALLOC_MAP_ENTRY, entry);
+            if (other->key == handle && other->allocation != NULL && seen++ == skip)
+            {
+                candidate = other->allocation->TryAddRef() ? other->allocation : NULL;
+                break;
+            }
+        }
+        KeReleaseSpinLock(&m_PendingCreateLock, irql);
+        if (seen <= skip)
+        {
+            return NULL;
+        }
+        if (candidate != NULL)
+        {
+            if (candidate->IsOpenOn(openedOn))
+            {
+                return candidate;
+            }
+            candidate->Release();
+        }
+    }
 }
 
 VioGpuResource *VioGpuAdapter::ResourceFromHandle(D3DKMT_HANDLE handle)

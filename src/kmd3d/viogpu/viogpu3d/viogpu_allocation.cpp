@@ -2012,7 +2012,7 @@ BOOLEAN VioGpuAllocation::CloseEntry(VioGpuDeviceAllocation *pDeviceAllocation)
         // drops (WDDM2 GetHandleData fallback).
         if (pEntry->value.m_hKmtAllocation != 0)
         {
-            m_adapter->KmtMapRemove(pEntry->value.m_hKmtAllocation, this);
+            m_adapter->KmtMapRemove(pEntry->value.GetDevice(), pEntry->value.m_hKmtAllocation, this);
             pEntry->value.m_hKmtAllocation = 0;
         }
         UnmapBlobLocked(pEntry->value.GetCtxId(), NULL, NULL);
