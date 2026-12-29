@@ -82,6 +82,9 @@ VioGpuDevice::~VioGpuDevice()
         ExFreePoolWithTag(left, VIOGPUTAG);
     }
 
+    // Nothing releases this device's gates once it is gone.
+    m_pAdapter->GateReleaseOpenedBy(this);
+
     // The stamp table compares device pointers, so nothing may stay bound
     // to this one once its address can be reused.
     m_pAdapter->commander.FreeStamped(this);

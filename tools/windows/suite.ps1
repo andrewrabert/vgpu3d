@@ -76,6 +76,9 @@ T sharelifetest_32 "$Dir\sharelifetest_i686.exe"
 $env:SHARELIFETEST_OPENER = "$Dir\sharelifetest_x86_64.exe"; T sharelifetest_32-64 "$Dir\sharelifetest_i686.exe" @('other-process')
 $env:SHARELIFETEST_OPENER = "$Dir\sharelifetest_i686.exe"; T sharelifetest_64-32 "$Dir\sharelifetest_x86_64.exe" @('other-process')
 Remove-Item Env:SHARELIFETEST_OPENER
+# D3D12 ExecuteCommandLists returns before the work is done and fences follow the work: one queue, two queues, presenting
+T submittest_64 "$Dir\submittest_x86_64.exe"
+T submittest_32 "$Dir\submittest_i686.exe"
 # long D3D9On12 present run: handle count and reserved address space must stay flat
 T d3d9leak_x86_64 "$Dir\d3d9test_x86_64.exe" @("$LeakSeconds") -Timeout ($LeakSeconds + 60) -Match '\[(PASS|FAIL|INFO)\]'
 T d3d9leak_i686 "$Dir\d3d9test_i686.exe" @("$LeakSeconds") -Timeout ($LeakSeconds + 60) -Match '\[(PASS|FAIL|INFO)\]'

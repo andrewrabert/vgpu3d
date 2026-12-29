@@ -87,6 +87,12 @@ class VioGpuDevice final : public HandleBase<"VIOGDEVI"_M, VioGpuDevice>
     HOST_ATTACHMENT *HostAttachmentFind(UINT resId);
     FAST_MUTEX m_HostAttachmentLock;
     LIST_ENTRY m_HostAttachments;
+
+  public:
+    // Gates this device opened and the KMD still lists (VioGpuAdapter::GateOpen).
+    volatile LONG m_OpenGates = 0;
+
+  private:
 };
 
 class VioGpuDeviceAllocation final : public HandleBase<"VIOGDEAL"_M, VioGpuDeviceAllocation>
