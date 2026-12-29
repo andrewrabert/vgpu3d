@@ -339,6 +339,23 @@ class VioGpuAdapter final : public HandleBase<"VIOGADAP"_M, VioGpuAdapter>, IVio
 
     // Returns a referenced allocation (caller Releases) or NULL.
     VioGpuAllocation *AllocationByResIdRef(UINT resId);
+    // Adopted host resources.  An allocation that adopts another allocation's
+    // res_id (VIOGPU_RESOURCE_TYPE_IMPORT, or SHARED with
+    // VIOGPU_SHARED_IMPORT_CTX) can outlive its owner: an NT handle keeps a
+    // shared texture's allocation alive after the creating device destroyed
+    // the texture, and with it the owning Venus allocation.  The host
+    // resource has to live as long as its adopters, so an owner that leaves
+    // adopters behind hands its RESOURCE_UNREF to the last of them.
+    //   HostResourceAdopt       an adopter was created; FALSE = not recorded
+    //   HostResourceOrphan      the owner is being destroyed; TRUE = adopters
+    //                           remain, the last one destroys the resource
+    //   HostResourceRelinquish  a recorded adopter is being destroyed; TRUE =
+    //                           it was the last adopter of an orphan and has
+    //                           to destroy the resource
+    BOOLEAN HostResourceAdopt(UINT resId);
+    BOOLEAN HostResourceOrphan(UINT resId);
+    BOOLEAN HostResourceRelinquish(UINT resId);
+
     // Resolves an escape's lookup cookie, then its D3DKMT handle, to a
     // referenced allocation (caller Releases) or NULL.  Escape payloads are
     // unvalidated and can race another process destroying the allocation.
@@ -362,6 +379,16 @@ class VioGpuAdapter final : public HandleBase<"VIOGADAP"_M, VioGpuAdapter>, IVio
     LIST_ENTRY m_PendingCreateList;
     LIST_ENTRY m_KmtMapList;
     LIST_ENTRY m_CookieMapList;
+
+    // One node per adopted res_id, under m_PendingCreateLock.
+    struct ADOPTED_RESOURCE
+    {
+        LIST_ENTRY entry;
+        UINT resId;
+        ULONG adopters;
+        BOOLEAN orphaned;
+    };
+    LIST_ENTRY m_AdoptedResourceList;
 
     // Shmem suballocator, lazy-initialized on first ShmemAlloc.
     RTL_BITMAP m_ShmemBitmap;

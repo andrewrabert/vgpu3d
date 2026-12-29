@@ -16,6 +16,7 @@
 #include "triton_log.h"
 #include "tritonSharedBridge.h"
 #include "vgpu_blt.h"
+#include "vgpu_share.h"
 #include "vgpu_wc_copy.h"
 
 struct npt_ring;
@@ -137,8 +138,15 @@ tritonSharedBridgeOpenRes12(void *pDeviceWrapper, uint32_t res_id, const struct 
    if (desc->bind_flags & D3D11_BIND_UNORDERED_ACCESS)
       d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
+   struct vgpu_opener_share share;
+   if (!vgpu_opener_share_of(desc, &share)) {
+      TR_LOG("vgpu: open12 res_id=%u: no share of the host resource", res_id);
+      return NULL;
+   }
+
    ID3D12Resource *tex = NULL;
-   HRESULT hr = open_shared(dev, &d, (D3D12_RESOURCE_STATES)initial_state, (HANDLE)(uintptr_t)desc->modifier, &tex);
+   HRESULT hr = open_shared(dev, &d, (D3D12_RESOURCE_STATES)initial_state, share.handle, &tex);
+   vgpu_opener_share_drop(&share);
    if (FAILED(hr) || !tex) {
       TR_LOG("vgpu: open12 res_id=%u share=0x%llx %ux%u fmt=%u state=0x%x failed 0x%08lx", res_id,
              (unsigned long long)desc->modifier, desc->width, desc->height, desc->format, initial_state,

@@ -484,6 +484,7 @@ VioGpuAdapter::VioGpuAdapter(_In_ DEVICE_OBJECT *pPhysicalDeviceObject)
     InitializeListHead(&m_PendingCreateList);
     InitializeListHead(&m_KmtMapList);
     InitializeListHead(&m_CookieMapList);
+    InitializeListHead(&m_AdoptedResourceList);
     KeInitializeSpinLock(&m_GateLock);
     InitializeListHead(&m_GateList);
     InitializeListHead(&m_PresentWaitList);
@@ -4341,6 +4342,89 @@ VioGpuAllocation *VioGpuAdapter::CookieMapLookup(ULONGLONG cookie)
     VioGpuAllocation *found = n ? n->allocation : NULL;
     KeReleaseSpinLock(&m_PendingCreateLock, irql);
     return found;
+}
+
+static VioGpuAdapter::ADOPTED_RESOURCE *AdoptedResourceFind(LIST_ENTRY *head, UINT resId)
+{
+    for (LIST_ENTRY *e = head->Flink; e != head; e = e->Flink)
+    {
+        VioGpuAdapter::ADOPTED_RESOURCE *n = CONTAINING_RECORD(e, VioGpuAdapter::ADOPTED_RESOURCE, entry);
+        if (n->resId == resId)
+        {
+            return n;
+        }
+    }
+    return NULL;
+}
+
+BOOLEAN VioGpuAdapter::HostResourceAdopt(UINT resId)
+{
+    ADOPTED_RESOURCE *fresh = (ADOPTED_RESOURCE *)ExAllocatePoolZero(NonPagedPoolNx, sizeof(*fresh), VIOGPUTAG);
+    BOOLEAN recorded = TRUE;
+    KIRQL irql;
+    KeAcquireSpinLock(&m_PendingCreateLock, &irql);
+    ADOPTED_RESOURCE *known = AdoptedResourceFind(&m_AdoptedResourceList, resId);
+    if (known != NULL)
+    {
+        known->adopters++;
+    }
+    else if (fresh != NULL)
+    {
+        fresh->resId = resId;
+        fresh->adopters = 1;
+        InsertTailList(&m_AdoptedResourceList, &fresh->entry);
+        fresh = NULL;
+    }
+    else
+    {
+        recorded = FALSE;
+    }
+    KeReleaseSpinLock(&m_PendingCreateLock, irql);
+    if (fresh != NULL)
+    {
+        ExFreePoolWithTag(fresh, VIOGPUTAG);
+    }
+    if (!recorded)
+    {
+        DbgPrint(TRACE_LEVEL_ERROR, ("%s OOM: res_id=%d dies with its owner\n", __FUNCTION__, resId));
+    }
+    return recorded;
+}
+
+BOOLEAN VioGpuAdapter::HostResourceOrphan(UINT resId)
+{
+    BOOLEAN adopted = FALSE;
+    KIRQL irql;
+    KeAcquireSpinLock(&m_PendingCreateLock, &irql);
+    ADOPTED_RESOURCE *known = AdoptedResourceFind(&m_AdoptedResourceList, resId);
+    if (known != NULL)
+    {
+        known->orphaned = TRUE;
+        adopted = TRUE;
+    }
+    KeReleaseSpinLock(&m_PendingCreateLock, irql);
+    return adopted;
+}
+
+BOOLEAN VioGpuAdapter::HostResourceRelinquish(UINT resId)
+{
+    BOOLEAN lastOfOrphan = FALSE;
+    ADOPTED_RESOURCE *spent = NULL;
+    KIRQL irql;
+    KeAcquireSpinLock(&m_PendingCreateLock, &irql);
+    ADOPTED_RESOURCE *known = AdoptedResourceFind(&m_AdoptedResourceList, resId);
+    if (known != NULL && --known->adopters == 0)
+    {
+        lastOfOrphan = known->orphaned;
+        RemoveEntryList(&known->entry);
+        spent = known;
+    }
+    KeReleaseSpinLock(&m_PendingCreateLock, irql);
+    if (spent != NULL)
+    {
+        ExFreePoolWithTag(spent, VIOGPUTAG);
+    }
+    return lastOfOrphan;
 }
 
 ULONGLONG VioGpuAdapter::ShmemAlloc(SIZE_T size)

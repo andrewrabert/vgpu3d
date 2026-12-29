@@ -566,6 +566,28 @@ index 7fb070d5..81c960f9 100644
      /**
       * \brief Queries mapped image subresource layout
       *
+diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
+index 3b5b7390..575ca37a 100644
+--- a/src/dxvk/dxvk_image.cpp
++++ b/src/dxvk/dxvk_image.cpp
+@@ -157,7 +157,16 @@ namespace dxvk {
+     m_globalLayout = (m_info.sharing.mode != DxvkSharedHandleMode::Import)
+       ? m_info.initialLayout : m_info.layout;
+ 
+-    assignStorage(allocateStorage());
++    // vgpu: memory that cannot be allocated or imported (a share handle that
++    // does not open) fails the creation instead of dereferencing no storage.
++    Rc<DxvkResourceAllocation> storage = allocateStorage();
++
++    if (unlikely(storage == nullptr)) {
++      m_allocator->unregisterResource(this);
++      throw DxvkError("DxvkImage: Failed to allocate or import image memory");
++    }
++
++    assignStorage(std::move(storage));
+   }
+ 
+ 
 diff --git a/src/dxvk/dxvk_queue.cpp b/src/dxvk/dxvk_queue.cpp
 index e705ed91..bc1a8ebb 100644
 --- a/src/dxvk/dxvk_queue.cpp

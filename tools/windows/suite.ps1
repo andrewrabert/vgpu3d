@@ -70,6 +70,12 @@ T share12test_32 "$Dir\share12test_i686.exe"
 $env:SHARE12TEST_CONSUMER = "$Dir\share12test_x86_64.exe"; T share12test_32-64 "$Dir\share12test_i686.exe" @('cross')
 $env:SHARE12TEST_CONSUMER = "$Dir\share12test_i686.exe"; T share12test_64-32 "$Dir\share12test_x86_64.exe" @('cross')
 Remove-Item Env:SHARE12TEST_CONSUMER
+# a shared texture opened after its creator released it (only the NT handle keeps it): D3D11 and D3D12 openers
+T sharelifetest_64 "$Dir\sharelifetest_x86_64.exe"
+T sharelifetest_32 "$Dir\sharelifetest_i686.exe"
+$env:SHARELIFETEST_OPENER = "$Dir\sharelifetest_x86_64.exe"; T sharelifetest_32-64 "$Dir\sharelifetest_i686.exe" @('other-process')
+$env:SHARELIFETEST_OPENER = "$Dir\sharelifetest_i686.exe"; T sharelifetest_64-32 "$Dir\sharelifetest_x86_64.exe" @('other-process')
+Remove-Item Env:SHARELIFETEST_OPENER
 # long D3D9On12 present run: handle count and reserved address space must stay flat
 T d3d9leak_x86_64 "$Dir\d3d9test_x86_64.exe" @("$LeakSeconds") -Timeout ($LeakSeconds + 60) -Match '\[(PASS|FAIL|INFO)\]'
 T d3d9leak_i686 "$Dir\d3d9test_i686.exe" @("$LeakSeconds") -Timeout ($LeakSeconds + 60) -Match '\[(PASS|FAIL|INFO)\]'

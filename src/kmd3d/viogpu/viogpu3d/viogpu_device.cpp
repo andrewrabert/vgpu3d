@@ -65,6 +65,8 @@ VioGpuDevice::VioGpuDevice(VioGpuAdapter *pAdapter) : m_Context(pAdapter), m_Vir
     DbgPrint(TRACE_LEVEL_VERBOSE, ("<--> %s\n", __FUNCTION__));
 
     m_pAdapter = pAdapter;
+    ExInitializeFastMutex(&m_HostAttachmentLock);
+    InitializeListHead(&m_HostAttachments);
 }
 
 VioGpuDevice::~VioGpuDevice()
@@ -72,9 +74,78 @@ VioGpuDevice::~VioGpuDevice()
     PAGED_CODE();
     DbgPrint(TRACE_LEVEL_VERBOSE, ("<--> %s", __FUNCTION__));
 
+    // The context is destroyed with the device, which detaches whatever an
+    // allocation outliving it still named.
+    while (!IsListEmpty(&m_HostAttachments))
+    {
+        HOST_ATTACHMENT *left = CONTAINING_RECORD(RemoveHeadList(&m_HostAttachments), HOST_ATTACHMENT, entry);
+        ExFreePoolWithTag(left, VIOGPUTAG);
+    }
+
     // The stamp table compares device pointers, so nothing may stay bound
     // to this one once its address can be reused.
     m_pAdapter->commander.FreeStamped(this);
+}
+
+VioGpuDevice::HOST_ATTACHMENT *VioGpuDevice::HostAttachmentFind(UINT resId)
+{
+    PAGED_CODE();
+
+    for (LIST_ENTRY *e = m_HostAttachments.Flink; e != &m_HostAttachments; e = e->Flink)
+    {
+        HOST_ATTACHMENT *attachment = CONTAINING_RECORD(e, HOST_ATTACHMENT, entry);
+        if (attachment->resId == resId)
+        {
+            return attachment;
+        }
+    }
+    return NULL;
+}
+
+void VioGpuDevice::HostResourceAttach(UINT resId)
+{
+    PAGED_CODE();
+
+    // The lock is held across the command so that attachments and
+    // detachments of one resource reach the control queue in counted order.
+    ExAcquireFastMutex(&m_HostAttachmentLock);
+    HOST_ATTACHMENT *attachment = HostAttachmentFind(resId);
+    if (attachment != NULL)
+    {
+        attachment->allocations++;
+    }
+    else
+    {
+        attachment = (HOST_ATTACHMENT *)ExAllocatePoolZero(NonPagedPoolNx, sizeof(*attachment), VIOGPUTAG);
+        if (attachment != NULL)
+        {
+            attachment->resId = resId;
+            attachment->allocations = 1;
+            InsertTailList(&m_HostAttachments, &attachment->entry);
+        }
+        // Uncounted when out of memory: the matching detachment finds no
+        // record and detaches, as before attachments were counted.
+        GetCtrlQueue()->CtxResource(true, m_Context.GetId(), resId);
+    }
+    ExReleaseFastMutex(&m_HostAttachmentLock);
+}
+
+void VioGpuDevice::HostResourceDetach(UINT resId)
+{
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&m_HostAttachmentLock);
+    HOST_ATTACHMENT *attachment = HostAttachmentFind(resId);
+    if (attachment == NULL || --attachment->allocations == 0)
+    {
+        if (attachment != NULL)
+        {
+            RemoveEntryList(&attachment->entry);
+            ExFreePoolWithTag(attachment, VIOGPUTAG);
+        }
+        GetCtrlQueue()->CtxResource(false, m_Context.GetId(), resId);
+    }
+    ExReleaseFastMutex(&m_HostAttachmentLock);
 }
 
 NTSTATUS VioGpuDevice::GenerateBltPresent(DXGKARG_PRESENT *pPresent, VioGpuDeviceAllocation *srcDev, VioGpuDeviceAllocation *dstDev)
@@ -901,7 +972,7 @@ VioGpuDeviceAllocation::VioGpuDeviceAllocation(VioGpuDevice *device, VioGpuAlloc
     // residency-only blob (id 0) names no host resource.
     if (!m_pDevice->m_Context.IsEmpty() && m_pAllocation->GetId() != 0)
     {
-        m_pDevice->GetCtrlQueue()->CtxResource(true, m_pDevice->m_Context.GetId(), m_pAllocation->GetId());
+        m_pDevice->HostResourceAttach(m_pAllocation->GetId());
         m_attached = true;
     }
     m_AttachedToVirgl = false;
@@ -938,7 +1009,7 @@ VioGpuDeviceAllocation::~VioGpuDeviceAllocation()
 
     if (m_attached)
     {
-        m_pDevice->GetCtrlQueue()->CtxResource(false, m_pDevice->m_Context.GetId(), m_pAllocation->GetId());
+        m_pDevice->HostResourceDetach(m_pAllocation->GetId());
     }
 
     if (m_AttachedToVirgl)
