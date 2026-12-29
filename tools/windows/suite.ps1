@@ -64,6 +64,12 @@ T sharetest_32-32 "$Dir\sharetest_i686.exe"
 $env:SHARETEST_CHILD = "$Dir\sharetest_x86_64.exe"; T sharetest_32-64 "$Dir\sharetest_i686.exe"
 $env:SHARETEST_CHILD = "$Dir\sharetest_i686.exe"; T sharetest_64-32 "$Dir\sharetest_x86_64.exe"
 Remove-Item Env:SHARETEST_CHILD
+# a D3D11 texture shared by NT handle and opened on D3D12: same-process and cross-process, then mixed bitness
+T share12test_64 "$Dir\share12test_x86_64.exe"
+T share12test_32 "$Dir\share12test_i686.exe"
+$env:SHARE12TEST_CONSUMER = "$Dir\share12test_x86_64.exe"; T share12test_32-64 "$Dir\share12test_i686.exe" @('cross')
+$env:SHARE12TEST_CONSUMER = "$Dir\share12test_i686.exe"; T share12test_64-32 "$Dir\share12test_x86_64.exe" @('cross')
+Remove-Item Env:SHARE12TEST_CONSUMER
 # long D3D9On12 present run: handle count and reserved address space must stay flat
 T d3d9leak_x86_64 "$Dir\d3d9test_x86_64.exe" @("$LeakSeconds") -Timeout ($LeakSeconds + 60) -Match '\[(PASS|FAIL|INFO)\]'
 T d3d9leak_i686 "$Dir\d3d9test_i686.exe" @("$LeakSeconds") -Timeout ($LeakSeconds + 60) -Match '\[(PASS|FAIL|INFO)\]'
